@@ -108,6 +108,10 @@ CREATE TABLE IF NOT EXISTS aff_sales (
   created_at TEXT DEFAULT (datetime('now'))
 );`);
 try { db.exec('ALTER TABLE visits ADD COLUMN ref_code TEXT'); } catch {}
+try { db.exec('ALTER TABLE affiliates ADD COLUMN payout_name TEXT'); } catch {} // titular da conta (preenchido pelo próprio afiliado)
+try { db.exec('ALTER TABLE affiliates ADD COLUMN iban TEXT'); } catch {}
+try { db.exec('ALTER TABLE affiliates ADD COLUMN iban_at TEXT'); } catch {}
+try { db.exec('ALTER TABLE affiliates ADD COLUMN iban_change_req TEXT'); } catch {} // data do pedido de alteração
 const AFF_COMMISSION = parseInt(process.env.AFF_COMMISSION || '50') || 50; // € por quarto fechado
 
 // Traduções iniciais dos anúncios já publicados (aplica só onde ainda não há tradução
@@ -507,6 +511,19 @@ app.delete('/api/admin/visits/:id', requireAdmin, (req, res) => {
   db.prepare('DELETE FROM visits WHERE id = ?').run(req.params.id);
   res.json({ ok: true });
 });
+// ---------- IBAN (dados para pagamento da comissão) ----------
+const IBAN_LEN = { IE: 22, GB: 22, PT: 25, ES: 24, FR: 27, DE: 22, IT: 27, NL: 18, BE: 16, LT: 20, LU: 20, AT: 20, PL: 28, BR: 29 };
+const IE_BANKS = { AIBK: 'AIB', BOFI: 'Bank of Ireland', IPBS: 'PTSB', REVO: 'Revolut', ULSB: 'Ulster Bank', EBSI: 'EBS', KBCI: 'KBC', NWBK: 'NatWest', CITI: 'Citibank', TRWI: 'Wise' };
+function cleanIban(v) { return String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+function ibanOk(iban) {
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(iban)) return false;
+  const len = IBAN_LEN[iban.slice(0, 2)]; if (len && iban.length !== len) return false;
+  const r = iban.slice(4) + iban.slice(0, 4);
+  let m = 0; for (const ch of r) { const v = ch >= 'A' ? (ch.charCodeAt(0) - 55).toString() : ch; for (const d of v) m = (m * 10 + +d) % 97; }
+  return m === 1;
+}
+const ibanBank = (iban) => (iban && iban.startsWith('IE') ? IE_BANKS[iban.slice(4, 8)] : null) || (iban && iban.startsWith('LT') ? 'Revolut / banco lituano' : null) || null;
+const ibanMask = (iban) => iban ? iban.slice(0, 4) + ' •••• ' + iban.slice(-4) : null;
 // ---------- Afiliados ----------
 const affByCode = (c) => { c = String(c || '').toLowerCase().trim(); return c ? db.prepare('SELECT * FROM affiliates WHERE code = ? AND active = 1').get(c) : null; };
 const slug = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20);
@@ -548,12 +565,32 @@ app.get('/api/aff/:token', (req, res) => {
   res.json({ name: a.name, code: a.code, active: !!a.active, commission: AFF_COMMISSION,
     stats: { clicks: st.clicks, whatsapp: st.whatsapp, visits: st.visits, closed: st.closed, earned: st.earned, paid: st.paid },
     sales: st.sales.map((x) => ({ listing_title: x.listing_title, tenant_name: String(x.tenant_name || '').trim().split(/\s+/)[0], amount: x.amount, paid: !!x.paid, created_at: x.created_at, paid_at: x.paid_at })),
-    visits });
+    visits,
+    payout: { name: a.payout_name || '', iban_masked: ibanMask(a.iban), bank: ibanBank(a.iban), saved_at: a.iban_at, change_requested: a.iban_change_req } });
 });
+// Público: o próprio afiliado cadastra os dados para pagamento (só uma vez; depois, alteração só via DNL)
+app.post('/api/aff/:token/payout', (req, res) => {
+  const a = db.prepare('SELECT * FROM affiliates WHERE token = ?').get(String(req.params.token));
+  if (!a) return res.status(404).json({ error: 'Link inválido' });
+  if (a.iban) return res.status(409).json({ error: 'Seus dados já estão cadastrados. Para alterar, use o botão "Solicitar alteração".' });
+  const b = req.body || {}, name = String(b.name || '').trim().replace(/\s+/g, ' ').slice(0, 120), iban = cleanIban(b.iban);
+  if (name.split(' ').length < 2) return res.status(400).json({ error: 'Informe o nome completo do titular da conta.' });
+  if (!ibanOk(iban)) return res.status(400).json({ error: 'IBAN inválido. Confira os números e letras e tente de novo.' });
+  db.prepare("UPDATE affiliates SET payout_name = ?, iban = ?, iban_at = datetime('now'), iban_change_req = NULL WHERE id = ?").run(name, iban, a.id);
+  res.json({ ok: true, name, iban_masked: ibanMask(iban), bank: ibanBank(iban) });
+});
+app.post('/api/aff/:token/payout-change', (req, res) => {
+  const a = db.prepare('SELECT * FROM affiliates WHERE token = ?').get(String(req.params.token));
+  if (!a) return res.status(404).json({ error: 'Link inválido' });
+  db.prepare("UPDATE affiliates SET iban_change_req = datetime('now') WHERE id = ?").run(a.id);
+  res.json({ ok: true });
+});
+// Público: só valida o IBAN (para a tela de confirmação mostrar o banco)
+app.post('/api/iban-check', (req, res) => { const iban = cleanIban((req.body || {}).iban); res.json({ ok: ibanOk(iban), iban, bank: ibanBank(iban) }); });
 app.get('/parceiro/:token', (req, res) => res.sendFile(path.join(__dirname, 'public', 'affiliate.html')));
 // Admin
 app.get('/api/admin/affiliates', requireAdmin, (req, res) => {
-  res.json({ commission: AFF_COMMISSION, affiliates: db.prepare('SELECT * FROM affiliates ORDER BY created_at DESC').all().map((a) => ({ ...a, active: !!a.active, ...affStats(a) })) });
+  res.json({ commission: AFF_COMMISSION, affiliates: db.prepare('SELECT * FROM affiliates ORDER BY created_at DESC').all().map((a) => ({ ...a, active: !!a.active, iban_masked: ibanMask(a.iban), iban_bank: ibanBank(a.iban), ...affStats(a) })) });
 });
 app.post('/api/admin/affiliates', requireAdmin, (req, res) => {
   const b = req.body || {};
@@ -575,6 +612,8 @@ app.put('/api/admin/affiliates/:id', requireAdmin, (req, res) => {
     'name' in b ? String(b.name).slice(0, 120) : a.name, 'email' in b ? String(b.email).slice(0, 160) : a.email,
     'phone' in b ? String(b.phone).slice(0, 40) : a.phone, 'notes' in b ? String(b.notes).slice(0, 1000) : a.notes,
     'active' in b ? (b.active ? 1 : 0) : a.active, a.id);
+  // Liberar o afiliado para cadastrar os dados de novo (apaga IBAN e titular atuais)
+  if (b.payout_reset) db.prepare('UPDATE affiliates SET payout_name = NULL, iban = NULL, iban_at = NULL, iban_change_req = NULL WHERE id = ?').run(a.id);
   res.json({ ok: true });
 });
 app.delete('/api/admin/affiliates/:id', requireAdmin, (req, res) => {
