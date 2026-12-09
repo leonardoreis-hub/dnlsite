@@ -605,6 +605,7 @@ function affView() {
       </span>
     </div>
     <div class="meta">Código <b>${esc(a.code)}</b>${a.phone ? ` · <a href="https://wa.me/${esc(a.phone.replace(/\D/g, ''))}" target="_blank">${esc(a.phone)}</a>` : ''}${a.email ? ` · ${esc(a.email)}` : ''}</div>
+    <div class="meta" style="margin-top:6px">${a.iban ? `🏦 <b>${esc(a.payout_name || '')}</b> · <span data-iban="${esc(a.iban)}" title="Clique para mostrar o IBAN completo" style="cursor:pointer;text-decoration:underline dotted">${esc(a.iban_masked)}</span>${a.iban_bank ? ` · ${esc(a.iban_bank)}` : ''}${a.iban_change_req ? ' <span class="chip new">Pediu alteração</span>' : ''} <button class="btn btn-ghost btn-sm" data-preset="${a.id}">Liberar nova edição</button>` : '⚠️ <span style="color:#C13515">IBAN não cadastrado</span> (o afiliado preenche no painel dele)'}</div>
     <div class="meta" style="margin-top:6px">👆 ${a.clicks} clique(s) · 💬 ${a.whatsapp} WhatsApp · 📅 ${a.visits} visita(s) · ✅ ${a.closed} fechado(s) · <b>€${a.earned}</b> ganho · €${a.paid} pago · <b>€${a.earned - a.paid} a pagar</b></div>
     ${a.sales.length ? `<div class="msg">${a.sales.map((x) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:4px 0">
       <span>${esc(x.created_at.slice(0, 10).split('-').reverse().join('/'))} · ${esc(x.tenant_name || '—')} · ${esc(x.listing_title || '')} · €${x.amount}</span>
@@ -628,6 +629,8 @@ function affView() {
   const act = (sel, fn) => document.querySelectorAll(sel).forEach((b) => b.onclick = async () => { try { if (await fn(b) !== false) { await load(); shell(); } } catch (e) { toast(e.message); } });
   document.querySelectorAll('[data-cp]').forEach((b) => b.onclick = () => copyTxt(b.dataset.cp));
   act('[data-act]', (b) => api('/api/admin/affiliates/' + b.dataset.act, { method: 'PUT', body: { active: !AFF.affiliates.find((a) => a.id == b.dataset.act).active } }));
+  document.querySelectorAll('[data-iban]').forEach((el) => el.onclick = () => { el.textContent = el.dataset.iban.replace(/(.{4})/g, '$1 ').trim(); el.style.textDecoration = 'none'; });
+  act('[data-preset]', (b) => confirm('Apagar o IBAN atual deste afiliado e liberar para ele cadastrar de novo no painel?') ? api('/api/admin/affiliates/' + b.dataset.preset, { method: 'PUT', body: { payout_reset: true } }) : false);
   act('[data-adel]', (b) => confirm('Excluir este afiliado e todo o histórico dele?') ? api('/api/admin/affiliates/' + b.dataset.adel, { method: 'DELETE' }) : false);
   act('[data-pay]', (b) => api('/api/admin/sales/' + b.dataset.pay, { method: 'PUT', body: { paid: true } }));
   act('[data-unpay]', (b) => api('/api/admin/sales/' + b.dataset.unpay, { method: 'PUT', body: { paid: false } }));

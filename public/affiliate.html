@@ -20,6 +20,8 @@
   .kpi.hl { background: var(--bg-soft); }
   .linkbox { border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: grid; gap: 10px; }
   .linkbox .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .linkbox label { display: grid; gap: 4px; }
+  .linkbox label input { flex: none; }
   .linkbox input { flex: 1; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -67,6 +69,9 @@ function copy(t) { navigator.clipboard.writeText(t).then(() => toast('Link copia
     <small class="muted">Quem entrar pelo seu link fica marcado como sua indicação por 60 dias, inclusive se chamar a gente pelo WhatsApp do site.</small>
   </div>
 
+  <h2>Dados para pagamento da comissão</h2>
+  <div class="linkbox" id="payout"></div>
+
   ${avail.length ? `<h2>Quartos disponíveis agora</h2><p class="muted" style="margin-top:-4px">Copie o link de um quarto específico para divulgar.</p>
   <div class="rooms">${avail.map((r) => { const u = `${base}/anuncio/${r.id}?ref=${d.code}`; return `<div class="r"><span><b>${esc(r.title)}</b> · €${r.price}/mês</span><button class="btn btn-outline btn-sm" data-cp="${esc(u)}">Copiar link</button></div>`; }).join('')}</div>` : ''}
 
@@ -81,7 +86,48 @@ function copy(t) { navigator.clipboard.writeText(t).then(() => toast('Link copia
     : '<p class="muted">Nenhuma visita agendada ainda.</p>'}
   <p class="muted" style="margin-top:32px;font-size:13px">Este painel é pessoal. Não compartilhe este endereço.</p>`;
   document.querySelectorAll('[data-cp]').forEach((b) => b.onclick = () => copy(b.dataset.cp));
+  renderPayout(d.payout);
 })();
+
+const fmtIban = (v) => String(v || '').replace(/(.{4})/g, '$1 ').trim();
+function renderPayout(p) {
+  const box = $('#payout');
+  if (p && p.iban_masked) {
+    box.innerHTML = `<div>✅ <b>Dados cadastrados</b></div>
+      <div>Titular: <b>${esc(p.name)}</b></div>
+      <div>IBAN: <b>${esc(p.iban_masked)}</b>${p.bank ? ` · ${esc(p.bank)}` : ''}</div>
+      ${p.change_requested ? '<small class="muted">Pedido de alteração enviado. A DNL vai liberar a edição e te avisar.</small>'
+        : '<div class="row"><button class="btn btn-outline btn-sm" id="pxChange">Solicitar alteração</button></div><small class="muted">Por segurança, depois de salvos os dados só podem ser alterados com liberação da DNL.</small>'}`;
+    const c = $('#pxChange'); if (c) c.onclick = async () => {
+      if (!confirm('Pedir à DNL para liberar a alteração dos seus dados bancários?')) return;
+      try { await api('/api/aff/' + token + '/payout-change', { method: 'POST' }); toast('Pedido enviado'); renderPayout({ ...p, change_requested: 1 }); } catch (e) { toast(e.message); }
+    };
+    return;
+  }
+  box.innerHTML = `<small class="muted">Para receber a sua comissão, preencha os dados da conta em que você quer receber. Confira com atenção: o pagamento vai exatamente para esta conta.</small>
+    <label><small>Nome completo do titular da conta</small><input id="pxName" autocomplete="name" placeholder="Igual aparece no banco"></label>
+    <label><small>IBAN</small><input id="pxIban" autocomplete="off" spellcheck="false" placeholder="Ex.: IE29 AIBK 9311 5212 3456 78" style="text-transform:uppercase;letter-spacing:.5px"></label>
+    <div class="row"><button class="btn btn-brand btn-sm" id="pxCheck">Revisar dados</button></div>
+    <div id="pxConfirm"></div>`;
+  $('#pxCheck').onclick = async () => {
+    const name = $('#pxName').value.trim().replace(/\s+/g, ' ');
+    if (name.split(' ').length < 2) return toast('Informe o nome completo do titular');
+    let r; try { r = await api('/api/iban-check', { method: 'POST', body: { iban: $('#pxIban').value } }); } catch (e) { return toast(e.message); }
+    if (!r.ok) { $('#pxConfirm').innerHTML = '<p style="color:#C13515;margin:0"><b>IBAN inválido.</b> Confira se não faltou ou trocou algum número ou letra.</p>'; return; }
+    $('#pxConfirm').innerHTML = `<div style="background:var(--bg-soft);border-radius:10px;padding:12px;display:grid;gap:6px">
+      <b>Confira antes de salvar:</b>
+      <div>Titular: <b>${esc(name)}</b></div>
+      <div>IBAN: <b>${esc(fmtIban(r.iban))}</b></div>
+      ${r.bank ? `<div>Banco: <b>${esc(r.bank)}</b></div>` : ''}
+      <small class="muted">Está tudo certo? Depois de salvo, só a DNL consegue liberar uma alteração.</small>
+      <div class="row"><button class="btn btn-brand btn-sm" id="pxSave">Confirmar e salvar</button><button class="btn btn-ghost btn-sm" id="pxBack">Corrigir</button></div></div>`;
+    $('#pxBack').onclick = () => { $('#pxConfirm').innerHTML = ''; $('#pxIban').focus(); };
+    $('#pxSave').onclick = async () => {
+      try { const s = await api('/api/aff/' + token + '/payout', { method: 'POST', body: { name, iban: r.iban } }); toast('Dados salvos'); renderPayout({ name: s.name, iban_masked: s.iban_masked, bank: s.bank }); }
+      catch (e) { toast(e.message); }
+    };
+  };
+}
 </script>
 </body>
 </html>
