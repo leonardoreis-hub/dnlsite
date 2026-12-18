@@ -586,7 +586,7 @@ function affView() {
   <div id="affForm" class="vis" style="margin-bottom:20px;display:none">
     <div class="fgroup" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px">
       <label class="field"><span>Nome*</span><input id="afName"></label>
-      <label class="field"><span>Código do link (opcional)</span><input id="afCode" placeholder="ex.: joao"></label>
+      <label class="field"><span id="afCodeLbl">Código do link (opcional)</span><input id="afCode" placeholder="ex.: joao"></label>
       <label class="field"><span>WhatsApp</span><input id="afPhone"></label>
       <label class="field"><span>E-mail</span><input id="afEmail"></label>
     </div>
@@ -599,6 +599,7 @@ function affView() {
       <span style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn btn-outline btn-sm" data-cp="${site}/?ref=${a.code}">Copiar link de divulgação</button>
         <button class="btn btn-outline btn-sm" data-cp="${site}/parceiro/${a.token}">Copiar painel do afiliado</button>
+        <button class="btn btn-ghost btn-sm" data-aedit="${a.id}">Editar</button>
         <button class="btn btn-ghost btn-sm" data-sale="${a.id}">+ Quarto fechado</button>
         <button class="btn btn-ghost btn-sm" data-act="${a.id}">${a.active ? 'Pausar' : 'Reativar'}</button>
         <button class="btn btn-ghost btn-sm" data-adel="${a.id}" style="color:#C13515">Excluir</button>
@@ -620,11 +621,24 @@ function affView() {
   };
   $('#affQ').value = AFF_Q; $('#affQ').oninput = affFilter; affFilter();
   loadAffDash(); window.__affT = setInterval(loadAffDash, 20000);
-  $('#affNew').onclick = () => { $('#affForm').style.display = 'block'; $('#afName').focus(); };
+  // O mesmo formulário cadastra (editId = null) e edita; o código não muda na edição, para não quebrar links já enviados
+  let editId = null;
+  const openForm = (a) => {
+    editId = a ? a.id : null;
+    $('#afName').value = a ? a.name : ''; $('#afCode').value = a ? a.code : ''; $('#afPhone').value = a ? a.phone || '' : ''; $('#afEmail').value = a ? a.email || '' : '';
+    $('#afCode').disabled = !!a; $('#afCodeLbl').textContent = a ? 'Código do link (não muda)' : 'Código do link (opcional)';
+    $('#afSave').textContent = a ? 'Salvar alterações' : 'Salvar afiliado';
+    $('#affForm').style.display = 'block'; $('#afName').focus();
+  };
+  $('#affNew').onclick = () => openForm(null);
+  document.querySelectorAll('[data-aedit]').forEach((b) => b.onclick = () => openForm(AFF.affiliates.find((a) => a.id == b.dataset.aedit)));
   $('#afCancel').onclick = () => { $('#affForm').style.display = 'none'; };
   $('#afSave').onclick = async () => {
-    try { await api('/api/admin/affiliates', { method: 'POST', body: { name: $('#afName').value, code: $('#afCode').value, phone: $('#afPhone').value, email: $('#afEmail').value } });
-      await load(); shell(); toast('Afiliado cadastrado'); } catch (e) { toast(e.message); }
+    const id = editId, body = { name: $('#afName').value.trim(), phone: $('#afPhone').value.trim(), email: $('#afEmail').value.trim() };
+    try {
+      if (id) await api('/api/admin/affiliates/' + id, { method: 'PUT', body });
+      else await api('/api/admin/affiliates', { method: 'POST', body: { ...body, code: $('#afCode').value } });
+      await load(); shell(); toast(id ? 'Afiliado atualizado' : 'Afiliado cadastrado'); } catch (e) { toast(e.message); }
   };
   const act = (sel, fn) => document.querySelectorAll(sel).forEach((b) => b.onclick = async () => { try { if (await fn(b) !== false) { await load(); shell(); } } catch (e) { toast(e.message); } });
   document.querySelectorAll('[data-cp]').forEach((b) => b.onclick = () => copyTxt(b.dataset.cp));

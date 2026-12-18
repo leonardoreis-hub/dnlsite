@@ -608,6 +608,7 @@ app.post('/api/admin/affiliates', requireAdmin, (req, res) => {
 app.put('/api/admin/affiliates/:id', requireAdmin, (req, res) => {
   const b = req.body || {}, a = db.prepare('SELECT * FROM affiliates WHERE id = ?').get(req.params.id);
   if (!a) return res.status(404).json({ error: 'Afiliado não encontrado' });
+  if ('name' in b && !String(b.name || '').trim()) return res.status(400).json({ error: 'Nome é obrigatório' });
   db.prepare('UPDATE affiliates SET name = ?, email = ?, phone = ?, notes = ?, active = ? WHERE id = ?').run(
     'name' in b ? String(b.name).slice(0, 120) : a.name, 'email' in b ? String(b.email).slice(0, 160) : a.email,
     'phone' in b ? String(b.phone).slice(0, 40) : a.phone, 'notes' in b ? String(b.notes).slice(0, 1000) : a.notes,
