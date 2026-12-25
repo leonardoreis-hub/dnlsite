@@ -76,8 +76,8 @@ function copy(t) { navigator.clipboard.writeText(t).then(() => toast('Link copia
   <div class="rooms">${avail.map((r) => { const u = `${base}/anuncio/${r.id}?ref=${d.code}`; return `<div class="r"><span><b>${esc(r.title)}</b> · €${r.price}/mês</span><button class="btn btn-outline btn-sm" data-cp="${esc(u)}">Copiar link</button></div>`; }).join('')}</div>` : ''}
 
   <h2>Quartos fechados</h2>
-  ${d.sales.length ? `<div class="tw"><table><tr><th>Data</th><th>Inquilino</th><th>Quarto</th><th>Comissão</th><th>Situação</th></tr>
-    ${d.sales.map((x) => `<tr><td>${br(x.created_at)}</td><td>${esc(x.tenant_name || '—')}</td><td>${esc(x.listing_title || '')}</td><td>€${x.amount}</td><td>${x.paid ? `Pago em ${br(x.paid_at)}` : 'A receber'}</td></tr>`).join('')}</table></div>`
+  ${d.sales.length ? `<div class="tw"><table><tr><th>Data</th><th>Inquilino</th><th>Quarto</th><th>Comissão</th><th>Situação</th><th>Recibo</th></tr>
+    ${d.sales.map((x) => `<tr><td>${br(x.created_at)}</td><td>${esc(x.tenant_name || '—')}</td><td>${esc(x.room || x.listing_title || '')}${x.house ? `<br><small class="muted">${esc(x.house)}</small>` : ''}</td><td>€${x.amount}</td><td>${x.paid ? `Pago em ${br(x.paid_at)}` : 'A receber'}</td><td>${x.receipt_no ? `<a class="btn btn-outline btn-sm" href="/api/aff/${esc(token)}/receipts/${x.id}" target="_blank" rel="noopener" title="${esc(x.receipt_no)}">Baixar PDF</a>` : '—'}</td></tr>`).join('')}</table></div>`
     : '<p class="muted">Nenhum quarto fechado ainda.</p>'}
 
   <h2>Visitas agendadas pelas suas indicações</h2>

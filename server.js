@@ -14,6 +14,7 @@ let FFMPEG = 'ffmpeg';
 try { FFMPEG = require('ffmpeg-static') || 'ffmpeg'; } catch {}
 const Database = require('better-sqlite3');
 const nodemailer = require('nodemailer');
+const { receiptPdf } = require('./receipt');
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -112,6 +113,10 @@ try { db.exec('ALTER TABLE affiliates ADD COLUMN payout_name TEXT'); } catch {} 
 try { db.exec('ALTER TABLE affiliates ADD COLUMN iban TEXT'); } catch {}
 try { db.exec('ALTER TABLE affiliates ADD COLUMN iban_at TEXT'); } catch {}
 try { db.exec('ALTER TABLE affiliates ADD COLUMN iban_change_req TEXT'); } catch {} // data do pedido de alteração
+// Recibo de pagamento da comissão: casa e quarto indicados + dados congelados no dia do pagamento
+for (const c of ['listing_id INTEGER', 'house TEXT', 'room TEXT', 'receipt_no TEXT', 'payee_name TEXT', 'payee_iban TEXT']) {
+  try { db.exec('ALTER TABLE aff_sales ADD COLUMN ' + c); } catch {}
+}
 const AFF_COMMISSION = parseInt(process.env.AFF_COMMISSION || '50') || 50; // € por quarto fechado
 
 // Traduções iniciais dos anúncios já publicados (aplica só onde ainda não há tradução
@@ -527,9 +532,38 @@ const ibanMask = (iban) => iban ? iban.slice(0, 4) + ' •••• ' + iban.sli
 // ---------- Afiliados ----------
 const affByCode = (c) => { c = String(c || '').toLowerCase().trim(); return c ? db.prepare('SELECT * FROM affiliates WHERE code = ? AND active = 1').get(c) : null; };
 const slug = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20);
+const oneLine = (v, n) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, n);
+// Casa e quarto sugeridos a partir do anúncio (pelo id ou pelo título em qualquer idioma)
+function saleListing(x) {
+  if (x.listing_id) { const l = db.prepare('SELECT * FROM listings WHERE id = ?').get(x.listing_id); if (l) return l; }
+  const t = oneLine(x.listing_title, 200).toLowerCase(); if (!t) return null;
+  return db.prepare('SELECT * FROM listings').all().find((l) => {
+    let i = {}; try { i = JSON.parse(l.i18n || '{}') || {}; } catch {}
+    return [l.title, i.en?.title, i.es?.title].some((y) => y && oneLine(y, 200).toLowerCase() === t);
+  }) || null;
+}
+function saleOut(x) {
+  const l = x.house && x.room ? null : saleListing(x);
+  return { ...x, house: x.house || l?.address || '', room: x.room || oneLine(x.listing_title, 200) };
+}
+// Número sequencial por ano; nunca é reaproveitado, mesmo que o lançamento seja apagado
+function nextReceiptNo(date) {
+  const year = date.slice(0, 4), key = 'receipt_seq:' + year;
+  const n = (parseInt(db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value) || 0) + 1;
+  db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, String(n));
+  return `REC-${year}-${String(n).padStart(4, '0')}`;
+}
+async function sendReceipt(res, a, row) {
+  const x = saleOut(row);
+  if (!x.paid) return res.status(409).json({ error: 'O recibo só fica disponível depois do pagamento' });
+  if (!x.receipt_no || !x.house || !x.room) return res.status(409).json({ error: 'Complete a casa e o quarto para gerar o recibo' });
+  const pdf = await receiptPdf({ no: x.receipt_no, paid_at: x.paid_at, amount: x.amount, payee: x.payee_name || a.name, iban: x.payee_iban,
+    affiliate: a.name, code: a.code, house: x.house, room: x.room, tenant: oneLine(x.tenant_name, 120).split(' ')[0], closed_at: String(x.created_at).slice(0, 10) });
+  res.set({ 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="${x.receipt_no}.pdf"`, 'Cache-Control': 'private, no-store' }).send(pdf);
+}
 function affStats(a) {
   const n = (sql, ...p) => db.prepare(sql).get(...p).n;
-  const sales = db.prepare('SELECT * FROM aff_sales WHERE affiliate_id = ? ORDER BY created_at DESC').all(a.id);
+  const sales = db.prepare('SELECT * FROM aff_sales WHERE affiliate_id = ? ORDER BY created_at DESC').all(a.id).map(saleOut);
   return {
     clicks: n("SELECT COUNT(*) n FROM ref_events WHERE affiliate_id = ? AND kind = 'click'", a.id),
     whatsapp: n("SELECT COUNT(*) n FROM ref_events WHERE affiliate_id = ? AND kind = 'wa'", a.id),
@@ -564,9 +598,16 @@ app.get('/api/aff/:token', (req, res) => {
     .map((v) => ({ ...v, name: String(v.name || '').trim().split(/\s+/)[0] })); // só o primeiro nome
   res.json({ name: a.name, code: a.code, active: !!a.active, commission: AFF_COMMISSION,
     stats: { clicks: st.clicks, whatsapp: st.whatsapp, visits: st.visits, closed: st.closed, earned: st.earned, paid: st.paid },
-    sales: st.sales.map((x) => ({ listing_title: x.listing_title, tenant_name: String(x.tenant_name || '').trim().split(/\s+/)[0], amount: x.amount, paid: !!x.paid, created_at: x.created_at, paid_at: x.paid_at })),
+    sales: st.sales.map((x) => ({ id: x.id, house: x.house, room: x.room, receipt_no: x.paid && x.house && x.room ? x.receipt_no : null, listing_title: x.listing_title, tenant_name: String(x.tenant_name || '').trim().split(/\s+/)[0], amount: x.amount, paid: !!x.paid, created_at: x.created_at, paid_at: x.paid_at })),
     visits,
     payout: { name: a.payout_name || '', iban_masked: ibanMask(a.iban), bank: ibanBank(a.iban), saved_at: a.iban_at, change_requested: a.iban_change_req } });
+});
+// Público: recibo em PDF, só dos pagamentos do próprio afiliado
+app.get('/api/aff/:token/receipts/:id', async (req, res) => {
+  const a = db.prepare('SELECT * FROM affiliates WHERE token = ?').get(String(req.params.token));
+  const x = a && db.prepare('SELECT * FROM aff_sales WHERE id = ? AND affiliate_id = ?').get(req.params.id, a.id);
+  if (!x) return res.status(404).json({ error: 'Recibo não encontrado' });
+  await sendReceipt(res, a, x);
 });
 // Público: o próprio afiliado cadastra os dados para pagamento (só uma vez; depois, alteração só via DNL)
 app.post('/api/aff/:token/payout', (req, res) => {
@@ -664,15 +705,42 @@ app.post('/api/admin/affiliates/:id/sales', requireAdmin, (req, res) => {
   const visitId = parseInt(b.visit_id) || null;
   if (visitId && db.prepare('SELECT 1 FROM aff_sales WHERE visit_id = ?').get(visitId)) return res.status(409).json({ error: 'Essa visita já foi marcada como fechada' });
   const v = visitId ? db.prepare('SELECT * FROM visits WHERE id = ?').get(visitId) : null;
-  db.prepare('INSERT INTO aff_sales (affiliate_id, visit_id, listing_title, tenant_name, amount) VALUES (?, ?, ?, ?, ?)').run(
-    a.id, visitId, String(b.listing_title || v?.listing_title || '').slice(0, 200), String(b.tenant_name || v?.name || '').slice(0, 120),
-    Math.max(0, parseInt(b.amount ?? AFF_COMMISSION) || 0));
+  const listingId = parseInt(b.listing_id) || v?.listing_id || null;
+  const l = listingId ? db.prepare('SELECT * FROM listings WHERE id = ?').get(listingId) : null;
+  const room = oneLine(b.room || b.listing_title || v?.listing_title || l?.title, 200);
+  db.prepare('INSERT INTO aff_sales (affiliate_id, visit_id, listing_id, listing_title, house, room, tenant_name, amount) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+    a.id, visitId, l ? l.id : null, oneLine(b.listing_title || v?.listing_title || l?.title || room, 200), oneLine(b.house || l?.address, 200) || null, room || null,
+    oneLine(b.tenant_name || v?.name, 120), Math.max(0, parseInt(b.amount ?? AFF_COMMISSION) || 0));
   res.json({ ok: true });
 });
 app.put('/api/admin/sales/:id', requireAdmin, (req, res) => {
-  const paid = req.body && req.body.paid ? 1 : 0;
-  db.prepare('UPDATE aff_sales SET paid = ?, paid_at = ? WHERE id = ?').run(paid, paid ? new Date().toISOString().slice(0, 10) : null, req.params.id);
-  res.json({ ok: true });
+  const b = req.body || {}, row = db.prepare('SELECT * FROM aff_sales WHERE id = ?').get(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Lançamento não encontrado' });
+  const a = db.prepare('SELECT * FROM affiliates WHERE id = ?').get(row.affiliate_id), x = saleOut(row);
+  const house = 'house' in b ? oneLine(b.house, 200) : x.house, room = 'room' in b ? oneLine(b.room, 200) : x.room;
+  const tenant = 'tenant_name' in b ? oneLine(b.tenant_name, 120) : x.tenant_name;
+  const amount = 'amount' in b ? parseInt(b.amount) : x.amount;
+  if (!(amount >= 0)) return res.status(400).json({ error: 'Valor inválido' });
+  const paid = 'paid' in b ? (b.paid ? 1 : 0) : row.paid;
+  let paidAt = null, no = row.receipt_no, payee = row.payee_name, iban = row.payee_iban;
+  if (paid) {
+    paidAt = String(b.paid_at || row.paid_at || new Date().toISOString().slice(0, 10));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paidAt) || isNaN(Date.parse(paidAt)) || paidAt > new Date(Date.now() + 864e5).toISOString().slice(0, 10)) return res.status(400).json({ error: 'Data do pagamento inválida' });
+    if (!house || !room) return res.status(400).json({ error: 'Informe a casa e o quarto para gerar o recibo' });
+    if (!row.paid || !payee) { payee = a?.payout_name || a?.name || ''; iban = ibanMask(a?.iban); } // congela os dados do dia do pagamento
+  }
+  db.transaction(() => {
+    if (paid && !no) no = nextReceiptNo(paidAt);
+    db.prepare('UPDATE aff_sales SET house = ?, room = ?, tenant_name = ?, amount = ?, paid = ?, paid_at = ?, receipt_no = ?, payee_name = ?, payee_iban = ? WHERE id = ?')
+      .run(house || null, room || null, tenant, amount, paid, paidAt, no, payee, iban, row.id);
+  })();
+  res.json({ ok: true, receipt_no: no });
+});
+app.get('/api/admin/sales/:id/receipt', requireAdmin, async (req, res) => {
+  const x = db.prepare('SELECT * FROM aff_sales WHERE id = ?').get(req.params.id);
+  const a = x && db.prepare('SELECT * FROM affiliates WHERE id = ?').get(x.affiliate_id);
+  if (!a) return res.status(404).json({ error: 'Recibo não encontrado' });
+  await sendReceipt(res, a, x);
 });
 app.delete('/api/admin/sales/:id', requireAdmin, (req, res) => {
   db.prepare('DELETE FROM aff_sales WHERE id = ?').run(req.params.id);

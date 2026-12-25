@@ -135,6 +135,7 @@ function shell() {
       <button class="tab${tab === 'visits' ? ' on' : ''}" data-t="visits">Visitas${nNew ? `<span class="n">${nNew}</span>` : ''}</button>
       <button class="tab${tab === 'agenda' ? ' on' : ''}" data-t="agenda">Agenda</button>
       <button class="tab${tab === 'aff' ? ' on' : ''}" data-t="aff">Afiliados</button>
+      <button class="tab${tab === 'receipts' ? ' on' : ''}" data-t="receipts">Recibos</button>
     </div>
     <span style="display:flex;align-items:center;gap:6px">${ME.user ? `<small style="color:var(--muted)">${esc(ME.user.charAt(0).toUpperCase() + ME.user.slice(1))}</small>` : ''}<button class="btn btn-ghost" id="logout">Sair</button></span>
   </div></header>
@@ -142,7 +143,7 @@ function shell() {
   <div class="modal ed" id="ed"><div class="sheet" id="edSheet"></div></div>`;
   document.querySelectorAll('.tab').forEach((b) => b.onclick = () => { tab = b.dataset.t; shell(); });
   $('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); loginView(); };
-  tab === 'listings' ? listingsView() : tab === 'visits' ? visitsView() : tab === 'aff' ? affView() : agendaView();
+  tab === 'listings' ? listingsView() : tab === 'visits' ? visitsView() : tab === 'aff' ? affView() : tab === 'receipts' ? receiptsView() : agendaView();
 }
 
 // ---------- Agenda de visitas ----------
@@ -609,9 +610,9 @@ function affView() {
     <div class="meta" style="margin-top:6px">${a.iban ? `🏦 <b>${esc(a.payout_name || '')}</b> · <span data-iban="${esc(a.iban)}" title="Clique para mostrar o IBAN completo" style="cursor:pointer;text-decoration:underline dotted">${esc(a.iban_masked)}</span>${a.iban_bank ? ` · ${esc(a.iban_bank)}` : ''}${a.iban_change_req ? ' <span class="chip new">Pediu alteração</span>' : ''} <button class="btn btn-ghost btn-sm" data-preset="${a.id}">Liberar nova edição</button>` : '⚠️ <span style="color:#C13515">IBAN não cadastrado</span> (o afiliado preenche no painel dele)'}</div>
     <div class="meta" style="margin-top:6px">👆 ${a.clicks} clique(s) · 💬 ${a.whatsapp} WhatsApp · 📅 ${a.visits} visita(s) · ✅ ${a.closed} fechado(s) · <b>€${a.earned}</b> ganho · €${a.paid} pago · <b>€${a.earned - a.paid} a pagar</b></div>
     ${a.sales.length ? `<div class="msg">${a.sales.map((x) => `<div style="display:flex;justify-content:space-between;gap:8px;padding:4px 0">
-      <span>${esc(x.created_at.slice(0, 10).split('-').reverse().join('/'))} · ${esc(x.tenant_name || '—')} · ${esc(x.listing_title || '')} · €${x.amount}</span>
-      <span style="display:flex;gap:6px;align-items:center;white-space:nowrap">${x.paid ? `<span class="chip rent">Pago ${esc((x.paid_at || '').split('-').reverse().join('/'))}</span> <button class="btn btn-ghost btn-sm" data-unpay="${x.id}">desfazer</button>` : `<button class="btn btn-outline btn-sm" data-pay="${x.id}">Marcar como pago</button>`}
-      <button class="btn btn-ghost btn-sm" data-sdel="${x.id}" style="color:#C13515">×</button></span></div>`).join('')}</div>` : ''}
+      <span>${esc(x.created_at.slice(0, 10).split('-').reverse().join('/'))} · ${esc(x.tenant_name || '—')} · ${esc(x.room || x.listing_title || '')}${x.house ? ` · ${esc(x.house)}` : ''} · €${x.amount}</span>
+      <span style="display:flex;gap:6px;align-items:center;white-space:nowrap">${x.paid ? `<span class="chip rent">Pago ${esc((x.paid_at || '').split('-').reverse().join('/'))}</span> ${receiptBtn(x)} <button class="btn btn-ghost btn-sm" data-unpay="${x.id}">desfazer</button>` : `<button class="btn btn-outline btn-sm" data-pay="${x.id}">Marcar como pago</button>`}
+      <button class="btn btn-ghost btn-sm" data-sedit="${x.id}">Editar</button><button class="btn btn-ghost btn-sm" data-sdel="${x.id}" style="color:#C13515">×</button></span></div>`).join('')}</div>` : ''}
   </div>`).join('') + '<p id="affNone" style="display:none;color:var(--muted);padding:12px 0">Nenhum afiliado encontrado.</p>' : '<div class="rows"><div class="empty"><h2>Nenhum afiliado ainda</h2><p>Cadastre um afiliado para gerar o link de divulgação dele.</p></div></div>'}`;
   const affFilter = () => {
     AFF_Q = $('#affQ').value; const q = affNorm(AFF_Q).trim().split(/\s+/).filter(Boolean); let n = 0;
@@ -646,14 +647,71 @@ function affView() {
   document.querySelectorAll('[data-iban]').forEach((el) => el.onclick = () => { el.textContent = el.dataset.iban.replace(/(.{4})/g, '$1 ').trim(); el.style.textDecoration = 'none'; });
   act('[data-preset]', (b) => confirm('Apagar o IBAN atual deste afiliado e liberar para ele cadastrar de novo no painel?') ? api('/api/admin/affiliates/' + b.dataset.preset, { method: 'PUT', body: { payout_reset: true } }) : false);
   act('[data-adel]', (b) => confirm('Excluir este afiliado e todo o histórico dele?') ? api('/api/admin/affiliates/' + b.dataset.adel, { method: 'DELETE' }) : false);
-  act('[data-pay]', (b) => api('/api/admin/sales/' + b.dataset.pay, { method: 'PUT', body: { paid: true } }));
-  act('[data-unpay]', (b) => api('/api/admin/sales/' + b.dataset.unpay, { method: 'PUT', body: { paid: false } }));
+  bindSales();
+  act('[data-unpay]', (b) => confirm('Desfazer o pagamento? O recibo deixa de ficar disponível até você marcar como pago de novo.') && api('/api/admin/sales/' + b.dataset.unpay, { method: 'PUT', body: { paid: false } }));
   act('[data-sdel]', (b) => confirm('Remover este quarto fechado?') ? api('/api/admin/sales/' + b.dataset.sdel, { method: 'DELETE' }) : false);
-  act('[data-sale]', (b) => {
-    const tenant = prompt('Nome do inquilino que fechou:'); if (tenant === null) return false;
-    const room = prompt('Quarto / anúncio:'); if (room === null) return false;
-    return api(`/api/admin/affiliates/${b.dataset.sale}/sales`, { method: 'POST', body: { tenant_name: tenant, listing_title: room } });
-  });
+  document.querySelectorAll('[data-sale]').forEach((b) => b.onclick = () => saleForm({ aff: AFF.affiliates.find((a) => a.id == b.dataset.sale) }));
+}
+
+// ---------- Quarto fechado / pagamento / recibo ----------
+const brD = (d) => String(d || '').slice(0, 10).split('-').reverse().join('/');
+const receiptBtn = (x) => `<a class="btn btn-outline btn-sm" href="/api/admin/sales/${x.id}/receipt" target="_blank" rel="noopener">Recibo PDF</a>`;
+const findSale = (id) => { for (const a of AFF.affiliates) { const x = a.sales.find((y) => y.id == id); if (x) return { aff: a, sale: x }; } };
+function bindSales() {
+  document.querySelectorAll('[data-pay]').forEach((b) => b.onclick = () => saleForm({ ...findSale(b.dataset.pay), pay: true }));
+  document.querySelectorAll('[data-sedit]').forEach((b) => b.onclick = () => saleForm(findSale(b.dataset.sedit)));
+}
+// Um formulário só: lançar quarto fechado, corrigir os dados e registrar o pagamento
+function saleForm({ aff, sale, pay }) {
+  const x = sale || {}, paid = pay || !!x.paid, d = new Date(), today = new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  const houses = [...new Set(listings.map((l) => l.address).filter(Boolean))].sort();
+  $('#edSheet').innerHTML = `
+  <div class="sheet-h"><button class="x" type="button" id="sfX" aria-label="Fechar">✕</button>${pay ? 'Registrar pagamento' : sale ? 'Editar quarto fechado' : 'Novo quarto fechado'}</div>
+  <form class="sheet-b" id="sf" style="display:grid;gap:12px">
+    <p style="margin:0">Afiliado: <b>${esc(aff.name)}</b>${paid ? `<br><small style="color:var(--muted)">${aff.iban ? `${esc(aff.payout_name || '')} · ${esc(aff.iban_masked)}` : 'IBAN não cadastrado: o recibo sai no nome do afiliado.'}</small>` : ''}</p>
+    ${sale ? '' : `<label class="field"><span>Anúncio</span><select id="sfL"><option value="">Escolher (preenche casa e quarto)</option>${listings.map((l) => `<option value="${l.id}">${esc(l.title)}</option>`).join('')}</select></label>`}
+    <label class="field"><span>Casa (endereço)</span><input name="house" list="sfH" maxlength="200" value="${esc(x.house || '')}"${paid ? ' required' : ''}></label>
+    <datalist id="sfH">${houses.map((h) => `<option value="${esc(h)}">`).join('')}</datalist>
+    <label class="field"><span>Quarto</span><input name="room" maxlength="200" value="${esc(x.room || '')}" required></label>
+    <label class="field"><span>Inquilino</span><input name="tenant_name" maxlength="120" value="${esc(x.tenant_name || '')}"></label>
+    <label class="field"><span>Comissão (€)</span><input name="amount" type="number" min="0" step="1" value="${x.amount ?? AFF.commission}" required></label>
+    ${paid ? `<label class="field"><span>Data do pagamento</span><input name="paid_at" type="date" max="${today}" value="${esc(x.paid_at || today)}" required></label>` : ''}
+    <button class="btn btn-brand">${pay ? 'Marcar como pago e gerar recibo' : 'Salvar'}</button>
+  </form>`;
+  const close = () => $('#ed').classList.remove('open');
+  $('#ed').classList.add('open'); $('#sfX').onclick = close;
+  if ($('#sfL')) $('#sfL').onchange = (e) => { const l = listings.find((y) => y.id == e.target.value); if (l) { $('#sf').house.value = l.address || ''; $('#sf').room.value = l.title; } };
+  $('#sf').onsubmit = async (e) => {
+    e.preventDefault(); const btn = e.submitter; if (btn) btn.disabled = true;
+    const body = Object.fromEntries(new FormData(e.target)); if (pay) body.paid = true;
+    try {
+      if (sale) await api('/api/admin/sales/' + x.id, { method: 'PUT', body });
+      else await api(`/api/admin/affiliates/${aff.id}/sales`, { method: 'POST', body: { ...body, listing_id: $('#sfL').value } });
+      close(); if (pay) tab = 'receipts';
+      await load(); shell(); toast(pay ? 'Pagamento registrado. O recibo está pronto.' : 'Salvo');
+    } catch (ex) { toast(ex.message); if (btn) btn.disabled = false; }
+  };
+}
+
+// ---------- Recibos de pagamento ----------
+let REC_Q = '';
+function receiptsView() {
+  const all = AFF.affiliates.flatMap((a) => a.sales.map((x) => ({ ...x, aff: a })));
+  const done = all.filter((x) => x.paid).sort((a, b) => String(b.paid_at).localeCompare(String(a.paid_at)) || b.id - a.id), due = all.filter((x) => !x.paid);
+  const sum = (l) => l.reduce((t, x) => t + x.amount, 0);
+  const row = (x, btns, q) => `<div class="vis"${q ? ` data-rq="${esc(affNorm([x.receipt_no, x.aff.name, x.payee_name, x.house, x.room, x.tenant_name].join(' ')))}"` : ''}>
+    <div class="top"><span class="when">${x.paid ? `${esc(x.receipt_no || '')} · ` : ''}${esc(x.aff.name)} · €${x.amount}</span><span style="display:flex;gap:6px;flex-wrap:wrap">${btns}<button class="btn btn-ghost btn-sm" data-sedit="${x.id}">Editar</button></span></div>
+    <div class="meta">🏠 <b>${x.house ? esc(x.house) : '<span style="color:#C13515">Casa não informada</span>'}</b> · ${esc(x.room || 'Quarto não informado')}</div>
+    <div class="meta">Inquilino: ${esc(x.tenant_name || '—')} · ${x.paid ? `pago em ${brD(x.paid_at)}` : `fechado em ${brD(x.created_at)}`}</div></div>`;
+  $('#main').innerHTML = `
+  <div class="adm-top"><h1>Recibos</h1></div>
+  <p style="color:var(--muted);margin:-8px 0 20px">${plural(done.length, 'pagamento', 'pagamentos')} · <b>€${sum(done)}</b> pago · <b>€${sum(due)}</b> a pagar. Cada afiliado também baixa os próprios recibos no painel dele.</p>
+  ${due.length ? `<h2 style="font-size:18px">A pagar (${due.length})</h2>${due.map((x) => row(x, `<button class="btn btn-outline btn-sm" data-pay="${x.id}">Marcar como pago</button>`)).join('')}` : ''}
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin:28px 0 12px"><h2 style="font-size:18px;margin:0">Recibos emitidos (${done.length})</h2>
+    ${done.length ? '<input id="recQ" type="search" placeholder="Buscar por afiliado, casa, quarto ou número" style="flex:1;max-width:340px;min-width:200px;padding:10px 14px;border:1px solid var(--line);border-radius:999px;font:inherit;font-size:14px">' : ''}</div>
+  ${done.length ? done.map((x) => row(x, receiptBtn(x), true)).join('') : '<div class="rows"><div class="empty"><h2>Nenhum recibo ainda</h2><p>Quando você marcar uma comissão como paga, o recibo aparece aqui.</p></div></div>'}`;
+  bindSales();
+  if ($('#recQ')) { const f = () => { REC_Q = $('#recQ').value; const q = affNorm(REC_Q).split(/\s+/).filter(Boolean); document.querySelectorAll('[data-rq]').forEach((c) => { c.style.display = q.every((w) => c.dataset.rq.includes(w)) ? '' : 'none'; }); }; $('#recQ').value = REC_Q; $('#recQ').oninput = f; f(); }
 }
 
 async function load() {
